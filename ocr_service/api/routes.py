@@ -384,6 +384,7 @@ async def image_match(request: ImageMatchRequest):
         error=result.error,
         not_found_reason=result.not_found_reason,
         best_confidence=result.best_confidence,
+        best_color_confidence=getattr(result, "best_color_confidence", None),
     )
 
 
@@ -424,6 +425,18 @@ async def image_match_near_text(request: TextNearImageRequest):
         OCRInfoItem(text=t.text, center=PointModel(x=t.center.x, y=t.center.y))
         for t in result.texts
     ]
+
+    if result.status != "success":
+        return TextNearImageResponse(
+            status="error",
+            text_position=None,
+            match=None,
+            coords=[],
+            ocr_info=all_ocr_info,
+            distance=None,
+            error=result.error,
+            duration_ms=int((time.time() - start_time) * 1000),
+        )
 
     # 2. 在识别结果中查找目标文字
     text_block = None
@@ -477,6 +490,18 @@ async def image_match_near_text(request: TextNearImageRequest):
         multi_target=True,
     )
 
+    if match_result.status != "success":
+        return TextNearImageResponse(
+            status="error",
+            text_position=PointModel(x=text_center.x, y=text_center.y),
+            match=None,
+            coords=[],
+            ocr_info=all_ocr_info,
+            distance=None,
+            error=match_result.error,
+            duration_ms=int((time.time() - start_time) * 1000),
+        )
+
     if not match_result.matches:
         return TextNearImageResponse(
             status="success",
@@ -485,8 +510,9 @@ async def image_match_near_text(request: TextNearImageRequest):
             coords=[],
             ocr_info=all_ocr_info,
             distance=None,
-            not_found_reason="template_not_matched",
+            not_found_reason=match_result.not_found_reason or "template_not_matched",
             best_confidence=match_result.best_confidence,
+            best_color_confidence=getattr(match_result, "best_color_confidence", None),
             duration_ms=int((time.time() - start_time) * 1000),
         )
 

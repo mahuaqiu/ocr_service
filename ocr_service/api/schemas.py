@@ -178,6 +178,7 @@ class ImageMatchResponse(BaseModel):
         description="未找到原因: below_threshold/color_check_failed/no_text_recognized/text_not_found/template_not_matched/distance_exceeded",
     )
     best_confidence: Optional[float] = Field(default=None, description="未命中时的最高相似度/特征分")
+    best_color_confidence: Optional[float] = Field(default=None, description="颜色校验失败时的最高颜色相似度")
     nearest_distance: Optional[float] = Field(default=None, description="match_near_text：最近候选距离（像素）")
 
 
@@ -212,6 +213,7 @@ class TextNearImageResponse(BaseModel):
         description="未找到原因: below_threshold/color_check_failed/no_text_recognized/text_not_found/template_not_matched/distance_exceeded",
     )
     best_confidence: Optional[float] = Field(default=None, description="未命中时的最高相似度/特征分")
+    best_color_confidence: Optional[float] = Field(default=None, description="颜色校验失败时的最高颜色相似度")
     nearest_distance: Optional[float] = Field(default=None, description="match_near_text：最近候选距离（像素）")
 
 

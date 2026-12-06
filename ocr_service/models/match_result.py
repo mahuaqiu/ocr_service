@@ -62,6 +62,7 @@ class ImageMatchResult:
     # 未命中诊断：status="success" 且 matches 为空时填充，方便下游定位"为什么没匹配上"
     not_found_reason: Optional[str] = None
     best_confidence: Optional[float] = None
+    best_color_confidence: Optional[float] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -75,4 +76,6 @@ class ImageMatchResult:
             result["not_found_reason"] = self.not_found_reason
         if self.best_confidence is not None:
             result["best_confidence"] = self.best_confidence
+        if self.best_color_confidence is not None:
+            result["best_color_confidence"] = self.best_color_confidence
         return result

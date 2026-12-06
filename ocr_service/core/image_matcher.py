@@ -87,7 +87,7 @@ class ImageMatcher:
         y: int,
         gray_score: float,
         threshold: float,
-    ) -> Optional[MatchResult]:
+    ) -> tuple[Optional[MatchResult], Optional[float]]:
         """
         对灰度关通过的候选做颜色关二次校验。
 
@@ -105,12 +105,13 @@ class ImageMatcher:
             threshold: 两关共同门槛。
 
         Returns:
-            Optional[MatchResult]: 两关都过则返回结果，否则 None。
+            tuple[Optional[MatchResult], Optional[float]]: 匹配结果与颜色分；
+                候选区域无效时颜色分为 None。
         """
         h, w = template.shape[:2]
         patch = source[y : y + h, x : x + w]
         if patch.shape[0] != h or patch.shape[1] != w:
-            return None
+            return None, None
 
         color_score, frac = self._color_score(patch, template)
         passed = color_score >= threshold
@@ -123,12 +124,12 @@ class ImageMatcher:
                 confidence=float(gray_score),
                 bbox=BoundingBox(x=int(x), y=int(y), width=w, height=h),
                 center=Point(x=int(x) + w // 2, y=int(y) + h // 2),
-            )
+            ), color_score
         logger.info(
             f"[MATCH] color fail: {color_score:.4f} frac={frac:.4f} < thr={threshold} "
             f"@ ({x},{y}) (de>{self.COLOR_DE_THRESHOLD})"
         )
-        return None
+        return None, color_score
 
     def match_template(
         self,
@@ -182,11 +183,12 @@ class ImageMatcher:
             gray_score = float(max_val)
 
             matches = []
+            best_color_confidence = None
             if gray_score >= threshold:
                 logger.info(
                     f"[MATCH] gray pass: {gray_score:.4f} @ ({max_loc[0]},{max_loc[1]}) gate={threshold}"
                 )
-                verified = self._verify_candidate(
+                verified, color_score = self._verify_candidate(
                     source=source,
                     template=template,
                     x=max_loc[0],
@@ -194,6 +196,7 @@ class ImageMatcher:
                     gray_score=gray_score,
                     threshold=threshold,
                 )
+                best_color_confidence = color_score
                 if verified is not None:
                     matches.append(verified)
             else:
@@ -214,6 +217,10 @@ class ImageMatcher:
                     duration_ms=duration_ms,
                     not_found_reason=reason,
                     best_confidence=round(gray_score, 4),
+                    best_color_confidence=(
+                        round(best_color_confidence, 4)
+                        if best_color_confidence is not None else None
+                    ),
                 )
             logger.info(
                 f"[MATCH] done hits={len(matches)} duration_ms={duration_ms}"
@@ -316,9 +323,10 @@ class ImageMatcher:
             logger.info(f"[MATCH] nms picked: {len(picked)}")
 
             matches = []
+            color_scores = []
             for rect in picked:
                 x, y, _rw, _rh, conf = rect
-                verified = self._verify_candidate(
+                verified, color_score = self._verify_candidate(
                     source=source,
                     template=template,
                     x=int(x),
@@ -326,6 +334,8 @@ class ImageMatcher:
                     gray_score=float(conf),
                     threshold=threshold,
                 )
+                if color_score is not None:
+                    color_scores.append(color_score)
                 if verified is not None:
                     matches.append(verified)
 
@@ -343,6 +353,9 @@ class ImageMatcher:
                     duration_ms=duration_ms,
                     not_found_reason=reason,
                     best_confidence=round(best, 4),
+                    best_color_confidence=(
+                        round(max(color_scores), 4) if color_scores else None
+                    ),
                 )
             logger.info(f"[MATCH] done hits={len(matches)} duration_ms={duration_ms}")
             return ImageMatchResult(
