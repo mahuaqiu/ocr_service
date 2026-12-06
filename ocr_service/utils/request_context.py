@@ -17,9 +17,14 @@ def get_request_id() -> str | None:
     return request_id_var.get()
 
 
-def set_request_id(request_id: str) -> None:
+def set_request_id(request_id: str | None) -> contextvars.Token:
     """设置当前请求的 request-id"""
-    request_id_var.set(request_id)
+    return request_id_var.set(request_id)
+
+
+def reset_request_id(token: contextvars.Token) -> None:
+    """恢复设置 request-id 前的上下文值。"""
+    request_id_var.reset(token)
 
 
 def clear_request_id() -> None:

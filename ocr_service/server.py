@@ -30,7 +30,7 @@ from ocr_service import __version__
 from ocr_service.api.routes import router
 from ocr_service.config import ServiceConfig, get_config, set_config
 from ocr_service.text_replacer import refresh_replace_map
-from ocr_service.utils.request_context import get_request_id, set_request_id, clear_request_id
+from ocr_service.utils.request_context import get_request_id, set_request_id, reset_request_id
 
 # 使用根日志记录器，确保日志能写入文件和控制台
 logger = logging.getLogger("ocr_service")
@@ -130,60 +130,63 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         # 提取 request-id，兼容三种参数名
         request_id = extract_request_id(request)
-        if request_id:
-            set_request_id(request_id)
-
-        # 读取请求体
-        body = None
-        if request.method in ["POST", "PUT", "PATCH"]:
-            body = await request.body()
-            # 重新构建请求以允许后续读取
-            async def receive():
-                return {"type": "http.request", "body": body}
-            request = Request(request.scope, receive)
-
-        # 记录请求日志
+        request_id_token = set_request_id(request_id)
         try:
-            if body:
-                body_str = body.decode() if isinstance(body, bytes) else body
-                body = json.loads(body_str)
-        except Exception:
+            # 读取请求体
             body = None
+            if request.method in ["POST", "PUT", "PATCH"]:
+                body = await request.body()
+                # 重新构建请求以允许后续读取
+                async def receive():
+                    return {"type": "http.request", "body": body}
+                request = Request(request.scope, receive)
 
-        logger.info(format_request_log(request, body))
+            # 记录请求日志
+            try:
+                if body:
+                    body_str = body.decode() if isinstance(body, bytes) else body
+                    body = json.loads(body_str)
+            except Exception:
+                body = None
 
-        # 调用处理函数
-        response = await call_next(request)
+            logger.info(format_request_log(request, body))
 
-        # 读取响应体
-        response_body = b""
-        async for chunk in response.body_iterator:
-            response_body += chunk
+            # 调用处理函数
+            response = await call_next(request)
 
-        # 记录响应日志
-        body_json = json.loads(response_body.decode()) if response_body else {}
-        logger.info(format_response_log(request, body_json, response.status_code))
+            # 读取响应体
+            response_body = b""
+            async for chunk in response.body_iterator:
+                response_body += chunk
 
-        # 清理上下文
-        clear_request_id()
+            # JSON 响应按字段格式化；HTML、纯文本等响应记录为缩略文本
+            try:
+                body_json = json.loads(response_body) if response_body else {}
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                body_json = response_body.decode("utf-8", errors="replace")
+            logger.info(format_response_log(request, body_json, response.status_code))
 
-        # 返回响应
-        from starlette.responses import Response
-        return Response(
-            content=response_body,
-            status_code=response.status_code,
-            headers=dict(response.headers),
-            media_type=response.media_type,
-        )
+            # 返回完整响应体
+            from starlette.responses import Response
+            return Response(
+                content=response_body,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+            )
+        finally:
+            # 无论请求、响应处理是否异常，都恢复进入中间件前的上下文
+            reset_request_id(request_id_token)
 
 
 class RequestResponseFilter(logging.Filter):
-    """日志过滤器：允许 REQUEST/RESPONSE、OCR_RAW、MATCH 和错误日志通过"""
+    """日志过滤器：放行带有服务标记的日志及错误日志。"""
 
     def filter(self, record):
         msg = record.getMessage()
-        # 允许包含 [REQUEST]、[RESPONSE]、[OCR_RAW]、[MATCH]、[CONFIG] 或 ERROR 级别的日志
-        return "[REQUEST]" in msg or "[RESPONSE]" in msg or "[OCR_RAW]" in msg or "[MATCH]" in msg or "[CONFIG]" in msg or record.levelno >= logging.ERROR
+        # OCR_RAW 单独保留，便于与普通 OCR 结果日志区分
+        markers = ("[REQUEST]", "[RESPONSE]", "[OCR]", "[OCR_RAW]", "[MATCH]", "[CONFIG]")
+        return any(marker in msg for marker in markers) or record.levelno >= logging.ERROR
 
 
 def setup_logging():

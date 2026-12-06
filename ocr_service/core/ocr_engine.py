@@ -197,11 +197,11 @@ class OCREngine:
 
             # 记录识别结果日志
             if texts:
-                logger.info(f"OCR识别成功: 识别到 {len(texts)} 个文字块, 耗时 {duration_ms}ms")
+                logger.info(f"[OCR] 识别成功: 识别到 {len(texts)} 个文字块, 耗时 {duration_ms}ms")
                 for i, tb in enumerate(texts):
-                    logger.info(f"  [{i+1}] 文本: {tb.text}, 置信度: {tb.confidence:.2f}, 坐标: ({tb.center.x}, {tb.center.y})")
+                    logger.info(f"[OCR] [{i+1}] 文本: {tb.text}, 置信度: {tb.confidence:.2f}, 坐标: ({tb.center.x}, {tb.center.y})")
             else:
-                logger.warning(f"OCR识别成功但未检测到文字, 耗时 {duration_ms}ms")
+                logger.warning(f"[OCR] 识别成功但未检测到文字, 耗时 {duration_ms}ms")
 
             return OCRResult(
                 status="success",
