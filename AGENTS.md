@@ -68,6 +68,8 @@ ocr_service/
   - `template`: 精确模板匹配（灰度粗匹配 + 颜色二次校验）
   - `feature`: 特征匹配（SIFT），支持缩放/旋转场景
 
+  请求带 `check_color: false`（默认 `true`）可关闭颜色关，只用灰度相似度判定；`feature` 模式本身不看颜色。
+
 ### 配置
 
 通过环境变量配置，主要变量：

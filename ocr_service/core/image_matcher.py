@@ -6,6 +6,7 @@
 1) 灰度 TM_CCOEFF_NORMED 定位候选；
 2) 候选区域 Lab ΔE 极大色差像素占比线性打分过滤。
 两关都过阈值才命中，命中 confidence 返回灰度分。
+调用方传 check_color=False 可关闭颜色关，只用灰度相似度判定。
 """
 
 import logging
@@ -87,6 +88,7 @@ class ImageMatcher:
         y: int,
         gray_score: float,
         threshold: float,
+        check_color: bool = True,
     ) -> tuple[Optional[MatchResult], Optional[float]]:
         """
         对灰度关通过的候选做颜色关二次校验。
@@ -95,6 +97,7 @@ class ImageMatcher:
         - 灰度关已在外层通过（gray_score >= threshold）；
         - 颜色关：color_score >= threshold 才通过。
         命中时 confidence 返回灰度分（兼容调用方「相似度」语义）。
+        check_color=False 时跳过颜色关：灰度关通过即命中，不计算颜色分。
 
         Args:
             source: 源图像（BGR）。
@@ -103,15 +106,27 @@ class ImageMatcher:
             y: 候选左上角 y。
             gray_score: 灰度匹配分数（第1关分数）。
             threshold: 两关共同门槛。
+            check_color: 是否执行颜色关。
 
         Returns:
             tuple[Optional[MatchResult], Optional[float]]: 匹配结果与颜色分；
-                候选区域无效时颜色分为 None。
+                候选区域无效时颜色分为 None；关闭颜色关时颜色分为 None。
         """
         h, w = template.shape[:2]
         patch = source[y : y + h, x : x + w]
         if patch.shape[0] != h or patch.shape[1] != w:
             return None, None
+
+        if not check_color:
+            logger.info(
+                f"[MATCH] color check skipped (check_color=False): "
+                f"gray={gray_score:.4f} @ ({x},{y}) thr={threshold}"
+            )
+            return MatchResult(
+                confidence=float(gray_score),
+                bbox=BoundingBox(x=int(x), y=int(y), width=w, height=h),
+                center=Point(x=int(x) + w // 2, y=int(y) + h // 2),
+            ), None
 
         color_score, frac = self._color_score(patch, template)
         passed = color_score >= threshold
@@ -136,6 +151,7 @@ class ImageMatcher:
         source_data: bytes | str,
         template_data: bytes | str,
         threshold: Optional[float] = None,
+        check_color: bool = True,
     ) -> ImageMatchResult:
         """
         精确模板匹配。
@@ -146,6 +162,7 @@ class ImageMatcher:
             source_data: 源图像（大图）。
             template_data: 模板图像（小图）。
             threshold: 两关共同阈值，默认使用配置中的阈值。
+            check_color: 是否执行颜色关，False 时只按灰度相似度判定。
 
         Returns:
             ImageMatchResult: 匹配结果。
@@ -159,7 +176,8 @@ class ImageMatcher:
 
             logger.info(
                 f"[MATCH] start src={source.shape[1]}x{source.shape[0]} "
-                f"tpl={template.shape[1]}x{template.shape[0]} thr={threshold} multi=False"
+                f"tpl={template.shape[1]}x{template.shape[0]} thr={threshold} multi=False "
+                f"color={'on' if check_color else 'off'}"
             )
 
             # template 任一边大于 source：无匹配
@@ -195,6 +213,7 @@ class ImageMatcher:
                     y=max_loc[1],
                     gray_score=gray_score,
                     threshold=threshold,
+                    check_color=check_color,
                 )
                 best_color_confidence = color_score
                 if verified is not None:
@@ -246,6 +265,7 @@ class ImageMatcher:
         source_data: bytes | str,
         template_data: bytes | str,
         threshold: Optional[float] = None,
+        check_color: bool = True,
     ) -> ImageMatchResult:
         """
         多目标模板匹配。
@@ -257,6 +277,7 @@ class ImageMatcher:
             source_data: 源图像（大图）。
             template_data: 模板图像（小图）。
             threshold: 两关共同阈值。
+            check_color: 是否执行颜色关，False 时只按灰度相似度判定。
 
         Returns:
             ImageMatchResult: 匹配结果（可能包含多个匹配）。
@@ -270,7 +291,8 @@ class ImageMatcher:
 
             logger.info(
                 f"[MATCH] start src={source.shape[1]}x{source.shape[0]} "
-                f"tpl={template.shape[1]}x{template.shape[0]} thr={threshold} multi=True"
+                f"tpl={template.shape[1]}x{template.shape[0]} thr={threshold} multi=True "
+                f"color={'on' if check_color else 'off'}"
             )
 
             if template.shape[0] > source.shape[0] or template.shape[1] > source.shape[1]:
@@ -333,6 +355,7 @@ class ImageMatcher:
                     y=int(y),
                     gray_score=float(conf),
                     threshold=threshold,
+                    check_color=check_color,
                 )
                 if color_score is not None:
                     color_scores.append(color_score)
@@ -514,6 +537,7 @@ class ImageMatcher:
         threshold: Optional[float] = None,
         method: Optional[str] = None,
         multi_target: bool = False,
+        check_color: bool = True,
     ) -> ImageMatchResult:
         """
         通用匹配方法。
@@ -524,6 +548,7 @@ class ImageMatcher:
             threshold: 匹配阈值。
             method: 匹配方法，支持 template（精确）和 feature（特征）。
             multi_target: 是否多目标匹配。
+            check_color: 模板匹配是否执行颜色关，False 时只按灰度相似度判定。
 
         Returns:
             ImageMatchResult: 匹配结果。
@@ -531,11 +556,12 @@ class ImageMatcher:
         method = method or self.config.default_match_method
 
         if method == "feature":
+            # 特征匹配在灰度图上做，本身没有颜色关
             return self.match_feature(source_data, template_data, threshold)
         elif multi_target:
-            return self.match_all(source_data, template_data, threshold)
+            return self.match_all(source_data, template_data, threshold, check_color=check_color)
         else:
-            return self.match_template(source_data, template_data, threshold)
+            return self.match_template(source_data, template_data, threshold, check_color=check_color)
 
 
 # 全局匹配器实例

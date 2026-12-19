@@ -170,6 +170,7 @@ paths:
               confidence_threshold: 0.9
               method: template
               multi_target: true
+              check_color: true
       responses:
         '200':
           description: 匹配成功
@@ -214,6 +215,7 @@ paths:
               max_distance: 500
               confidence_threshold: 0.9
               method: template
+              check_color: true
       responses:
         '200':
           description: 查找成功
@@ -457,6 +459,14 @@ components:
           type: boolean
           default: true
           description: 是否多目标匹配
+        check_color:
+          type: boolean
+          default: true
+          description: |
+            是否启用颜色校验关：
+            - true（默认）: 灰度相似度 + 颜色校验两关都过阈值才命中
+            - false: 只用灰度相似度判定，不计算颜色相似度（未命中原因不会是 color_check_failed）
+            method=feature 时特征匹配本身不看颜色，该开关无影响
 
     TextNearImageRequest:
       type: object
@@ -493,6 +503,13 @@ components:
             - template
             - feature
           description: 匹配方法：template(精确) / feature(特征)
+        check_color:
+          type: boolean
+          default: true
+          description: |
+            是否启用颜色校验关：
+            - true（默认）: 灰度相似度 + 颜色校验两关都过阈值才命中
+            - false: 只用灰度相似度判定，不计算颜色相似度（未命中原因不会是 color_check_failed）
 
     # 响应模型
     HealthResponse:

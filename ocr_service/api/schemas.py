@@ -163,6 +163,11 @@ class ImageMatchRequest(BaseModel):
         default="template", description="匹配方法: template(精确) / feature(特征)"
     )
     multi_target: bool = Field(default=True, description="是否多目标匹配")
+    check_color: bool = Field(
+        default=True,
+        description="是否启用颜色校验: true=灰度+颜色两关都过才命中（默认）; "
+                    "false=只用灰度相似度判定（method=feature 时无效，特征匹配本身不看颜色）",
+    )
 
 
 class ImageMatchResponse(BaseModel):
@@ -194,6 +199,10 @@ class TextNearImageRequest(BaseModel):
     )
     method: str = Field(
         default="template", description="匹配方法: template(精确) / feature(特征)"
+    )
+    check_color: bool = Field(
+        default=True,
+        description="是否启用颜色校验: false 时只用灰度相似度判定（同 /image/match）",
     )
 
 

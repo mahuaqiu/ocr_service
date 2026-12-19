@@ -37,14 +37,40 @@ class TextBlock:
     center: Point
 
 
-# 同行判定阈值：块中心 y 与所在行首个块中心 y 的差值不超过该像素数视为同一行
-LINE_Y_THRESHOLD = 30
+# 同行判定参数（sort_by_line）：相邻两块中心 y 差 ≤ LINE_GAP_RATIO × 两块较小字高 视为同行。
+# 小字取下限 LINE_GAP_MIN（避免容差过紧把同一行拆开），大字取上限 LINE_GAP_MAX（沿用原固定阈值）。
+LINE_GAP_RATIO = 0.9
+LINE_GAP_MIN = 12
+LINE_GAP_MAX = 30
+# 单行中心 y 总跨度上限 = max(LINE_SPREAD_MIN, LINE_SPREAD_RATIO × 字高)：
+# 链式判定允许逐块下漂，用总跨度兜底，避免一路漂移把多行串成一行。
+LINE_SPREAD_RATIO = 3.0
+LINE_SPREAD_MIN = 36
+
+
+def _block_height(block: TextBlock) -> int:
+    """文字块高度（像素）：bbox 四个角点的 y 跨度；bbox 缺失或非法时返回 0。"""
+    ys = [point[1] for point in block.bbox if len(point) >= 2]
+    if not ys:
+        return 0
+    return max(ys) - min(ys)
+
+
+def _same_line_gap(height: int) -> float:
+    """相邻两块视为同行所允许的中心 y 差（按较小字高自适应，带上下限）。"""
+    return min(max(LINE_GAP_RATIO * height, LINE_GAP_MIN), LINE_GAP_MAX)
 
 
 def sort_by_line(texts: List[TextBlock]) -> List[TextBlock]:
     """按行重排文字块：行间从上到下，行内从左到右。
 
-    先按中心 y 排序，再以 LINE_Y_THRESHOLD 为同行阈值分组，行内按中心 x 排列。
+    先按中心 y 排序，再逐块归行：与当前行上一个块的中心 y 差不超过同行容差
+    （_same_line_gap，按两块较小字高自适应）且归入后行内总跨度不超上限，即归入当前行，
+    否则另起一行；行内按中心 x 排列。
+
+    不以行首块为锚点、也不用固定 30px：同一行的块允许逐个下漂（如工具栏里
+    「图标+文字」按钮与纯文字按钮的中心能差 30px 以上），不会因为离行首超过阈值
+    被踢到下一行；小字密集文本则按字高收紧容差，行距小于 30px 的相邻行不再被并成一行。
     """
     if len(texts) <= 1:
         return list(texts)
@@ -52,10 +78,19 @@ def sort_by_line(texts: List[TextBlock]) -> List[TextBlock]:
     sorted_by_y = sorted(texts, key=lambda t: (t.center.y, t.center.x))
     lines: List[List[TextBlock]] = []
     for block in sorted_by_y:
-        if lines and block.center.y - lines[-1][0].center.y <= LINE_Y_THRESHOLD:
-            lines[-1].append(block)
-        else:
-            lines.append([block])
+        if lines:
+            current = lines[-1]
+            prev = current[-1]
+            ref_height = min(_block_height(prev), _block_height(block))
+            spread_cap = max(LINE_SPREAD_RATIO * ref_height, LINE_SPREAD_MIN)
+            # 按中心 y 升序处理，行首即当前行 y 最小的块
+            if (
+                block.center.y - prev.center.y <= _same_line_gap(ref_height)
+                and block.center.y - current[0].center.y <= spread_cap
+            ):
+                current.append(block)
+                continue
+        lines.append([block])
 
     result: List[TextBlock] = []
     for line in lines:

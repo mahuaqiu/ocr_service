@@ -359,6 +359,7 @@ async def image_match(request: ImageMatchRequest):
         threshold=request.confidence_threshold,
         method=request.method,
         multi_target=request.multi_target,
+        check_color=request.check_color,
     )
 
     return ImageMatchResponse(
@@ -488,6 +489,7 @@ async def image_match_near_text(request: TextNearImageRequest):
         threshold=request.confidence_threshold,
         method=request.method,
         multi_target=True,
+        check_color=request.check_color,
     )
 
     if match_result.status != "success":
