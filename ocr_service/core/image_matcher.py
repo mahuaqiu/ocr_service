@@ -4,7 +4,8 @@
 基于 OpenCV 实现模板匹配和特征匹配。
 模板匹配采用「灰度关 + 颜色关」两道独立关卡：
 1) 灰度 TM_CCOEFF_NORMED 定位候选；
-2) 候选区域 Lab ΔE 极大色差像素占比线性打分过滤。
+2) 候选区域与模板各自转 Lab 并高斯平滑后，按极大色差像素占比线性打分过滤
+   （候选区域再做半像素对齐，窗口挪了半个像素不算颜色不同）。
 两关都过阈值才命中，命中 confidence 返回灰度分。
 调用方传 check_color=False 可关闭颜色关，只用灰度相似度判定。
 """
@@ -47,19 +48,38 @@ class ImageMatcher:
         """
         self.config = config or get_config()
 
-    # 颜色关参数：极大色差 ΔE 门槛；frac 到该比例时 color 归零（1%→0.85，2%→0.70）
-    COLOR_DE_THRESHOLD: int = 30
+    # 颜色关参数：极大色差 ΔE 门槛（平滑后的 ΔE）；frac 到该比例时 color 归零（1%→0.85，2%→0.70）
+    # 逐像素比时是 30；平滑会把差异幅度整体压低一点，提到 35：压缩差异下不误拒（正样本最低 0.99），
+    # 红斜线负样本最高 0.42，深灰线 / 深灰字这类只差亮度的差异仍能拦住
+    COLOR_DE_THRESHOLD: int = 35
     COLOR_FRAC_ALPHA: float = 1.0 / 15
+    # 比色前对 Lab 做高斯平滑的核大小（奇数）：抹平两张截图压缩链路不同带来的逐像素差异。
+    # 5 偏紧（饱和色图标在亚像素偏移下仍会误拒），7 能兼顾；再大红线这类细差异会被冲淡
+    COLOR_SMOOTH_KERNEL: int = 7
+    # 半像素对齐：候选区域按 ±0.5px 平移后再比，取超限比例最小的一次。
+    # 窗口挪了半个像素时边缘会错位，这只是亮度/色度边缘的位置差，不是颜色不同
+    COLOR_SUBPIXEL_ALIGN: bool = True
 
     @staticmethod
-    def _color_score(patch: np.ndarray, template: np.ndarray) -> tuple[float, float]:
+    def _score_from_frac(frac: float) -> float:
+        """超限像素占比 → 颜色分：线性，frac 到 COLOR_FRAC_ALPHA 时归零（1%→0.85，2%→0.70）。"""
+        return max(0.0, 1.0 - frac / ImageMatcher.COLOR_FRAC_ALPHA)
+
+    @classmethod
+    def _color_score(cls, patch: np.ndarray, template: np.ndarray) -> tuple[float, float]:
         """
         计算候选区域与模板的颜色相似度（极大色差像素占比线性打分）。
 
-        转到 Lab 空间逐像素算 ΔE，统计 ΔE > COLOR_DE_THRESHOLD 的像素占比 frac，
+        两张图各自转 Lab（L 保持 OpenCV 的 0..255 刻度，亮度差与线上一视同仁）并做
+        COLOR_SMOOTH_KERNEL 高斯平滑后逐像素算 ΔE，
+        统计 ΔE > COLOR_DE_THRESHOLD 的像素占比 frac，
         再线性打分 color = max(0, 1 - frac / COLOR_FRAC_ALPHA)。
-        - JPEG q=90 的常见小抖动 ΔE 多 <30，不计入；
-        - 细红线等颜色差异 ΔE 常远大于 30，会被计入，从而压低颜色分。
+        - 先平滑：模板常从报告截图抠出（PIL 再压一次 JPEG，色度 4:2:0），运行时截图走
+          另一条编码链路（如 sidecar 4:4:4）。两边压缩方式不同，差异零散落在彩色边缘的
+          单个像素上，逐像素比会把它们算成颜色不同；平滑后这些差异相互抵消，
+          而真正的颜色差异（红斜线、图标变色）是一整片，平滑后仍然超限。
+        - 半像素对齐（COLOR_SUBPIXEL_ALIGN）：候选区域再按 ±0.5px 平移各比一次，取最小的 frac。
+        - 代价：1px 细线、笔画只有 1px 的小字这类极细差异会被平滑冲淡到门槛以下，不再计入。
 
         Args:
             patch: 大图裁出的候选区域（BGR）。
@@ -73,12 +93,25 @@ class ImageMatcher:
         if patch.size == 0 or template.size == 0:
             return 0.0, 1.0
 
-        patch_lab = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB).astype(np.float32)
-        template_lab = cv2.cvtColor(template, cv2.COLOR_BGR2LAB).astype(np.float32)
-        de = np.sqrt(np.sum((patch_lab - template_lab) ** 2, axis=2))
-        frac = float((de > ImageMatcher.COLOR_DE_THRESHOLD).mean())
-        score = max(0.0, 1.0 - frac / ImageMatcher.COLOR_FRAC_ALPHA)
-        return score, frac
+        kernel = (cls.COLOR_SMOOTH_KERNEL, cls.COLOR_SMOOTH_KERNEL)
+        template_lab = cv2.GaussianBlur(cv2.cvtColor(template, cv2.COLOR_BGR2LAB).astype(np.float32), kernel, 0)
+        offsets = [(0.0, 0.0)]
+        if cls.COLOR_SUBPIXEL_ALIGN:
+            offsets = [(dx, dy) for dx in (-0.5, 0.0, 0.5) for dy in (-0.5, 0.0, 0.5)]
+        frac = 1.0
+        for dx, dy in offsets:
+            candidate = patch if (dx == 0 and dy == 0) else cls._shift_subpixel(patch, dx, dy)
+            patch_lab = cv2.GaussianBlur(cv2.cvtColor(candidate, cv2.COLOR_BGR2LAB).astype(np.float32), kernel, 0)
+            de = np.sqrt(np.sum((patch_lab - template_lab) ** 2, axis=2))
+            frac = min(frac, float((de > cls.COLOR_DE_THRESHOLD).mean()))
+        return cls._score_from_frac(frac), frac
+
+    @staticmethod
+    def _shift_subpixel(image: np.ndarray, dx: float, dy: float) -> np.ndarray:
+        """按亚像素平移图像（双线性插值），边界复制填充。"""
+        h, w = image.shape[:2]
+        matrix = np.float32([[1, 0, dx], [0, 1, dy]])
+        return cv2.warpAffine(image, matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
     def _verify_candidate(
         self,
@@ -133,7 +166,8 @@ class ImageMatcher:
         if passed:
             logger.info(
                 f"[MATCH] color pass: {color_score:.4f} frac={frac:.4f} "
-                f"@ ({x},{y}) (de>{self.COLOR_DE_THRESHOLD}, a={self.COLOR_FRAC_ALPHA:.4f}, thr={threshold})"
+                f"@ ({x},{y}) (de>{self.COLOR_DE_THRESHOLD}, k={self.COLOR_SMOOTH_KERNEL}, "
+                f"a={self.COLOR_FRAC_ALPHA:.4f}, thr={threshold})"
             )
             return MatchResult(
                 confidence=float(gray_score),
@@ -142,7 +176,7 @@ class ImageMatcher:
             ), color_score
         logger.info(
             f"[MATCH] color fail: {color_score:.4f} frac={frac:.4f} < thr={threshold} "
-            f"@ ({x},{y}) (de>{self.COLOR_DE_THRESHOLD})"
+            f"@ ({x},{y}) (de>{self.COLOR_DE_THRESHOLD}, k={self.COLOR_SMOOTH_KERNEL})"
         )
         return None, color_score
 

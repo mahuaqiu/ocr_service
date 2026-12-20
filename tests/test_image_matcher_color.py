@@ -119,42 +119,82 @@ def test_default_match_threshold_is_0_9():
     assert config.default_match_threshold == 0.9
 
 
-def test_color_score_calibration():
+@pytest.mark.parametrize(
+    "frac, expected",
+    [(0.0, 1.0), (0.005, 0.925), (0.01, 0.85), (0.02, 0.70), (0.05, 0.25), (0.0667, 0.0), (0.2, 0.0)],
+)
+def test_color_score_calibration(frac: float, expected: float):
     """颜色打分按极大色差像素占比线性计：1%→0.85、2%→0.70、≥6.67%→0。"""
-    matcher = ImageMatcher()
-    h, w = 100, 100  # 10000 像素
+    assert ImageMatcher._score_from_frac(frac) == pytest.approx(expected, abs=1e-3)
 
-    def make(ratio_red: float):
-        """构造 template=纯灰底；patch=灰底 + ratio_red 比例的纯红像素（ΔE 远>30）。"""
-        tpl = np.full((h, w, 3), 128, dtype=np.uint8)
-        patch = tpl.copy()
-        n = int(h * w * ratio_red)
-        if n > 0:
-            # 无重复采样，保证 frac 精确等于 ratio_red
-            idx = np.random.default_rng(0).choice(h * w, n, replace=False)
-            ys, xs = np.divmod(idx, w)
-            patch[ys, xs] = (0, 0, 255)  # BGR 红
-        return patch, tpl
 
-    # 0% -> 1.0
-    s, _ = matcher._color_score(*make(0.0))
-    assert abs(s - 1.0) < 1e-6
-    # 1% -> 0.85
-    s, frac = matcher._color_score(*make(0.01))
-    assert abs(frac - 0.01) < 1e-3
-    assert abs(s - 0.85) < 1e-3
-    # 2% -> 0.70
-    s, frac = matcher._color_score(*make(0.02))
-    assert abs(frac - 0.02) < 1e-3
-    assert abs(s - 0.70) < 1e-3
-    # 6.67% -> 0
-    s, _ = matcher._color_score(*make(0.0667))
-    assert s == 0.0
-    # 尺寸不匹配 -> 0
-    s, _ = matcher._color_score(
-        np.zeros((10, 10, 3), np.uint8), np.zeros((11, 11, 3), np.uint8)
+def test_color_score_counts_block_color_difference():
+    """成片的颜色差异按面积计入：一半面积不同 → 颜色分 0；完全相同 → 1.0；尺寸不一致 → 0。"""
+    tpl = np.full((40, 40, 3), 128, dtype=np.uint8)
+    half_red = tpl.copy()
+    half_red[:20] = (0, 0, 255)  # BGR 红
+
+    score, frac = ImageMatcher._color_score(half_red, tpl)
+    assert abs(frac - 0.5) < 0.03  # 分界处是平滑过渡，略有出入
+    assert score == 0.0
+
+    score, frac = ImageMatcher._color_score(tpl.copy(), tpl)
+    assert (score, frac) == (1.0, 0.0)
+
+    score, _ = ImageMatcher._color_score(np.zeros((10, 10, 3), np.uint8), np.zeros((11, 11, 3), np.uint8))
+    assert score == 0.0
+
+
+def test_color_score_ignores_scattered_pixel_differences():
+    """零散的单个像素差异（压缩噪声）平滑后不计入。"""
+    tpl = np.full((100, 100, 3), 128, dtype=np.uint8)
+    patch = tpl.copy()
+    patch[3::6, 3::6] = (0, 0, 255)  # 间隔 5px 的红色杂点，共 256 个（2.56%）
+
+    score, frac = ImageMatcher._color_score(patch, tpl)
+
+    assert frac == 0.0
+    assert score == 1.0
+
+
+def test_color_score_ignores_small_brightness_drift():
+    """整体亮度小幅漂移（灰阶差 32 级，ΔL*≈11）不算颜色差异。"""
+    tpl = np.full((40, 40, 3), 128, dtype=np.uint8)
+    patch = np.full((40, 40, 3), 160, dtype=np.uint8)
+
+    score, frac = ImageMatcher._color_score(patch, tpl)
+
+    assert (score, frac) == (1.0, 0.0)
+
+
+def test_color_score_counts_brightness_only_difference():
+    """只差亮度、不差色相的差异照常计入：整体灰阶差 40 级 → 0 分；黑线 vs 深灰线 → 低于 0.8。"""
+    tpl = np.full((40, 40, 3), 128, dtype=np.uint8)
+    score, frac = ImageMatcher._color_score(np.full((40, 40, 3), 168, dtype=np.uint8), tpl)
+    assert (score, frac) == (0.0, 1.0)
+
+    black_line = _make_panel(with_red_line=False)
+    dark_gray_line = black_line.copy()
+    cv2.line(dark_gray_line, (15, 25), (120, 25), (70, 70, 70), 2)
+    score, _ = ImageMatcher._color_score(dark_gray_line, black_line)
+    assert score < 0.8
+
+
+def test_color_score_aligns_subpixel_shift(monkeypatch):
+    """候选区域相对模板错开 0.75 像素（灰度定位取整后可能剩这么多）：对齐后不算颜色差异；关掉对齐就会被拒。"""
+    tpl = np.full((60, 60, 3), 235, dtype=np.uint8)
+    cv2.putText(tpl, "Hi", (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 0, 0), 2, cv2.LINE_AA)  # 蓝色粗体
+    cv2.circle(tpl, (44, 44), 8, (0, 200, 0), -1)  # 绿色圆点
+    patch = cv2.warpAffine(
+        tpl, np.float32([[1, 0, 0.75], [0, 1, 0.75]]), (60, 60), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
     )
-    assert s == 0.0
+
+    aligned, _ = ImageMatcher._color_score(patch, tpl)
+    assert aligned >= 0.9
+
+    monkeypatch.setattr(ImageMatcher, "COLOR_SUBPIXEL_ALIGN", False)
+    unaligned, _ = ImageMatcher._color_score(patch, tpl)
+    assert unaligned < 0.9
 
 
 # 测试图目录：C:\Users\Administrator\Downloads\test
@@ -162,7 +202,11 @@ TEST_IMG_DIR = Path(r"C:\Users\Administrator\Downloads\test")
 
 
 def _encode_file_jpeg90(name: str) -> str:
-    """读取测试图 -> JPEG q=90 重编码 -> Base64（模拟 worker ocr_client.match_image 链路）。"""
+    """读取测试图 -> JPEG q=90 重编码 -> Base64。
+
+    这是 2026-08 标定颜色关时的条件（双方都压 q90）；worker 现在是模板原图透传、
+    运行时截图 q80，按真实链路建模的用例见 test_image_matcher_color_lineage.py。
+    """
     img = cv2.imdecode(np.fromfile(str(TEST_IMG_DIR / name), dtype=np.uint8), cv2.IMREAD_COLOR)
     assert img is not None, f"load fail: {name}"
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
